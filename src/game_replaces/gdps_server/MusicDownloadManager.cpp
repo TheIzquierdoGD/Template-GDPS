@@ -9,7 +9,7 @@ using namespace geode::prelude;
 
 namespace {
     std::string gdpsMusicDirectory() {
-        asp::fs::Path path = geode::dirs::getSaveDir() / "Songs";
+        asp::fs::Path path = geode::dirs::getSaveDir() / "GDPS";
 
         if (!path.exists()) {
             auto result = asp::fs::createDirAll(path);
