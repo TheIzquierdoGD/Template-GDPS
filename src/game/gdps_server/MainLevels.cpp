@@ -327,7 +327,7 @@ namespace {
 
     ccColor3B gdpsPageColor(int page) {
         auto index = gdpsPageIndex(page);
-        if (index == static_cast<int>(GDPSLevels.size())) return ccc3(0, 0, 0);
+        if (index == static_cast<int>(GDPSLevels.size())) return ccc3(28, 28, 28);
         return GameManager::sharedState()->colorForIdx(gdpsInfo(GDPSLevels[index]).color);
     }
 }
@@ -454,7 +454,7 @@ class $modify(GDPSMainCarousel, LevelSelectLayer) {
         m_scrollLayer->m_page = currentPage;
         m_scrollLayer->updateDots(0.f);
         m_scrollLayer->updatePages();
-        m_scrollLayer->moveToPage(currentPage);
+        m_scrollLayer->instantMoveToPage(currentPage);
         m_scrollLayer->repositionPagesLooped();
         gdpsApplyColor(gdpsPageColor(currentPage));
         return true;
