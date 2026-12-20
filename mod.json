@@ -11,6 +11,7 @@
 	"version": "v1.0.0",
 	"developer": "TheIzquierdoGD",
 	"description": "Mi primer mod de Geode para un GDPS.",
+    "early-load": true,
 	"dependencies": {
 		"geode.node-ids": ">=v1.23.3"
 	}
