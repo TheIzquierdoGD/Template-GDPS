@@ -1,470 +1,397 @@
-#pragma message("GDPS MainLevels GDLVL-R2")
 #include <Geode/Geode.hpp>
-#include <Geode/ObjectIDs.hpp>
-#include <Geode/modify/LevelTools.hpp>
-#include <Geode/modify/LocalLevelManager.hpp>
-#include <Geode/modify/LevelSelectLayer.hpp>
-#include <Geode/modify/LevelPage.hpp>
-#include <Geode/binding/GameLevelManager.hpp>
-#include <Geode/binding/GameManager.hpp>
-#include <Geode/binding/GJGameLevel.hpp>
-#include <Geode/binding/BoomScrollLayer.hpp>
-#include <Geode/binding/FLAlertLayer.hpp>
-#include <Geode/cocos/support/zip_support/ZipUtils.h>
-#include <Geode/utils/file.hpp>
+#include <Geode/modify/CCHttpClient.hpp>
+#include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/GameLevelManager.hpp>
-#include <Geode/binding/GJGroundLayer.hpp>
-#ifndef GEODE_IS_IOS
-#include <Geode/modify/GameStatsManager.hpp>
-#endif
-
+#include <Geode/utils/async.hpp>
+#include <Geode/utils/web.hpp>
 #include <algorithm>
-#include <array>
-#include <cmath>
-#include <mutex>
+#include <chrono>
+#include <cctype>
 #include <string>
 #include <string_view>
-#include <utility>
+#include <vector>
 
 using namespace geode::prelude;
+using namespace cocos2d::extension;
 
 namespace {
-    constexpr std::array GDPSLevels = {601, 602, 603, 604, 605};
+    constexpr bool kTokenSystemExperimental = true;
+    constexpr std::string_view kBase = "https://template.ps.fhgdps.com";
+    constexpr auto kTokenURL = "https://template.ps.fhgdps.com/gdps_token.php";
+    constexpr auto kBootstrapKey = "a7f39c82e1b604d95f2a8c73b0e619d4c8f527a1e93b064df1c85a729e4d306b";
+    using Clock = std::chrono::steady_clock;
+    using namespace std::chrono_literals;
 
-    struct GDPSLevelInfo {
-        char const* title;
-        int stars;
-        GJDifficulty difficulty;
-        int demon;
-        int coins;
-        int levelLength;
-        int requiredCoins;
-        int color;
-    };
+    std::string s_token;
+    Clock::time_point s_expiry{};
+    Clock::time_point s_refresh{};
+    Clock::time_point s_retry{};
+    bool s_fetching = false;
+    bool s_timerStarted = false;
+    unsigned int s_attempt = 0;
+    int s_authError = 503;
+    std::vector<CCHttpRequest*> s_pending;
+    thread_local CCHttpRequest* s_replay = nullptr;
 
-    constexpr GDPSLevelInfo gdpsInfo(int levelID) {
-        switch (levelID) {
-            case 601:
-                return {
-                    .title = "Faded",
-                    .stars = 2,
-                    .difficulty = GJDifficulty::Easy,
-                    .demon = 0,
-                    .coins = 3,
-                    .levelLength = 3,
-                    .requiredCoins = 0,
-                    .color = 5
-                };
-            case 602:
-                return {
-                    .title = "Nevada",
-                    .stars = 3,
-                    .difficulty = GJDifficulty::Normal,
-                    .demon = 0,
-                    .coins = 3,
-                    .levelLength = 3,
-                    .requiredCoins = 0,
-                    .color = 7
-                };
-            case 603:
-                return {
-                    .title = "Sky High",
-                    .stars = 5,
-                    .difficulty = GJDifficulty::Hard,
-                    .demon = 0,
-                    .coins = 3,
-                    .levelLength = 3,
-                    .requiredCoins = 0,
-                    .color = 8
-                };
-            case 604:
-                return {
-                    .title = "Link",
-                    .stars = 7,
-                    .difficulty = GJDifficulty::Harder,
-                    .demon = 0,
-                    .coins = 3,
-                    .levelLength = 3,
-                    .requiredCoins = 0,
-                    .color = 10
-                };
-            case 605:
-                return {
-                    .title = "Test 1",
-                    .stars = 8,
-                    .difficulty = GJDifficulty::Insane,
-                    .demon = 3,
-                    .coins = 3,
-                    .levelLength = 3,
-                    .requiredCoins = 0,
-                    .color = 11
-                };
-            default:
-                return {};
-        }
+    bool isHexToken(std::string const& token) {
+        return token.size() == 64 && std::all_of(token.begin(), token.end(), [](char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        });
     }
 
-    static_assert([] {
-        for (int id : GDPSLevels) {
-            auto info = gdpsInfo(id);
-            if (!info.title || !*info.title || info.coins < 0 || info.coins > 3 ||
-                std::count(GDPSLevels.begin(), GDPSLevels.end(), id) != 1) return false;
-        }
-        return !GDPSLevels.empty();
-    }());
-
-    std::string_view gdpsTrim(std::string_view s) {
-        if (s.starts_with("\xEF\xBB\xBF")) s.remove_prefix(3);
-        auto first = s.find_first_not_of(" \r\n\t");
-        if (first == s.npos) return {};
-        return s.substr(first, s.find_last_not_of(" \r\n\t") - first + 1);
+    bool hasToken() {
+        return !s_token.empty() && Clock::now() < s_expiry;
     }
 
-    std::string_view gdpsInnerString(std::string_view xml) {
-        for (std::string_view key : {"<k>k4</k>", "<key>k4</key>"}) {
-            auto pos = xml.find(key);
-            if (pos == xml.npos) continue;
-            auto tail = gdpsTrim(xml.substr(pos + key.size()));
-            for (std::string_view tag : {"<s>", "<string>"}) {
-                if (!tail.starts_with(tag)) continue;
-                tail.remove_prefix(tag.size());
-                auto end = tail.find(tag == "<s>" ? "</s>" : "</string>");
-                if (end != tail.npos) return gdpsTrim(tail.substr(0, end));
-            }
-        }
-        return {};
+    bool isTokenHeader(std::string_view header) {
+        auto colon = header.find(':');
+        if (colon == std::string_view::npos) return false;
+        auto name = header.substr(0, colon);
+        constexpr std::string_view expected = "x-gdps-token";
+        return name.size() == expected.size() && std::equal(name.begin(), name.end(), expected.begin(), [](char a, char b) {
+            return std::tolower(static_cast<unsigned char>(a)) == b;
+        });
     }
 
-    std::string gdpsDecode(std::string data) {
-        for (int step = 0; step < 4; ++step) {
-            auto s = gdpsTrim(data);
-            if (s.empty() || s.find('\0') != s.npos) return {};
-            if (s.starts_with("k") && s.find(',') < s.find(';') && s.find(';') != s.npos) {
-                return std::string(s);
-            }
-            if (s.starts_with("<")) {
-                data = std::string(gdpsInnerString(s));
-                continue;
-            }
-            if (!s.starts_with("H4sI") && !s.starts_with("eJ") &&
-                !s.starts_with("eN") && !s.starts_with("eA") && !s.starts_with("eF")) return {};
-            std::string encoded(s);
-            std::erase_if(encoded, [](char c) {
-                return c == '\n' || c == '\r' || c == ' ' || c == '\t';
+    std::string safePath(std::string_view url) {
+        auto scheme = url.find("://");
+        auto start = scheme == std::string_view::npos ? 0 : url.find('/', scheme + 3);
+        if (start == std::string_view::npos) return "/";
+        auto path = url.substr(start);
+        return std::string(path.substr(0, path.find_first_of("?#")));
+    }
+
+    bool setFormToken(CCHttpRequest* req) {
+        if (req->getRequestType() != CCHttpRequest::kHttpPost) return false;
+        for (auto const& h : req->getHeaders()) {
+            std::string header = h.c_str();
+            std::transform(header.begin(), header.end(), header.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
             });
-            std::replace(encoded.begin(), encoded.end(), '+', '-');
-            std::replace(encoded.begin(), encoded.end(), '/', '_');
-            if (encoded.size() % 4 == 1) return {};
-            while (encoded.size() % 4) encoded += '=';
-            data = cocos2d::ZipUtils::decompressString(encoded, false, 0);
+            auto colon = header.find(':');
+            if (colon == std::string::npos) continue;
+            if (string::trim(header.substr(0, colon)) != "content-type") continue;
+            auto value = string::trim(header.substr(colon + 1));
+            if (!value.starts_with("application/x-www-form-urlencoded")) return false;
         }
-        return {};
-    }
-
-    bool gdpsNextPair(std::string_view& input, std::string_view& key, std::string_view& value) {
-        auto comma = input.find(',');
-        if (comma == input.npos) return false;
-        key = input.substr(0, comma);
-        input.remove_prefix(comma + 1);
-        auto end = input.find(',');
-        value = input.substr(0, end);
-        input.remove_prefix(end == input.npos ? input.size() : end + 1);
+        auto size = req->getRequestDataSize();
+        if (size < 0) return false;
+        std::string body;
+        if (size > 0) {
+            auto* data = req->getRequestData();
+            if (!data) return false;
+            body.assign(data, static_cast<size_t>(size));
+            if (body.find('\0') != std::string::npos || body.find('=') == std::string::npos) return false;
+        }
+        constexpr std::string_view field = "__gdps_token";
+        std::string clean;
+        bool first = true;
+        size_t pos = 0;
+        while (pos < body.size()) {
+            auto end = body.find('&', pos);
+            auto part = std::string_view(body).substr(pos, end == std::string::npos ? end : end - pos);
+            if (part.substr(0, part.find('=')) != field) {
+                if (!first) clean += '&';
+                clean += part;
+                first = false;
+            }
+            if (end == std::string::npos) break;
+            pos = end + 1;
+        }
+        if (!hasToken()) {
+            if (clean != body) req->setRequestData(clean.c_str(), static_cast<unsigned int>(clean.size()));
+            return false;
+        }
+        if (!clean.empty() && clean.back() != '&') clean += '&';
+        clean += field;
+        clean += '=';
+        clean += s_token;
+        req->setRequestData(clean.c_str(), static_cast<unsigned int>(clean.size()));
         return true;
     }
 
-    int gdpsGoldCoins(std::string& raw) {
-        struct Coin {
-            std::size_t start;
-            std::size_t length;
-            int slot;
-            bool gold;
-        };
-        std::array<Coin, 3> coins{};
-        std::array<bool, 4> used{};
-        auto const userID = std::to_string(ObjectID::UserCoin);
-        auto const goldID = std::to_string(ObjectID::GoldCoin);
-        std::string_view data(raw);
-        auto header = data.find(';');
-        if (header == data.npos) return -1;
-        int count = 0;
-        bool hasObjects = false;
-        for (auto begin = header + 1; begin < data.size();) {
-            auto end = data.find(';', begin);
-            if (end == data.npos) end = data.size();
-            auto object = data.substr(begin, end - begin);
-            std::string_view key, value, id;
-            int slot = 0;
-            while (gdpsNextPair(object, key, value)) {
-                if (key == "1") {
-                    id = value;
-                    if (id != userID && id != goldID) break;
-                }
-                if (key == "12" && value.size() == 1 && value[0] >= '1' && value[0] <= '3')
-                    slot = value[0] - '0';
-            }
-            if (!id.empty()) hasObjects = true;
-            if (id == userID || id == goldID) {
-                if (count == 3) return -2;
-                coins[count++] = {begin, end - begin, slot, id == goldID};
-            }
-            begin = end + 1;
+    void setTokenHeader(CCHttpRequest* req) {
+        auto old = req->getHeaders();
+        auto headers = old;
+        headers.clear();
+        for (auto const& h : old) {
+            if (!isTokenHeader(h.c_str())) headers.push_back(h);
         }
-        if (!hasObjects) return -1;
-
-        for (bool gold : {true, false}) {
-            for (int i = 0; i < count; ++i) {
-                auto& coin = coins[i];
-                if (coin.gold != gold) continue;
-                if (coin.slot && !used[coin.slot]) used[coin.slot] = true;
-                else coin.slot = 0;
-            }
+        if (hasToken()) {
+            auto header = std::string("X-GDPS-Token: ") + s_token;
+            headers.push_back(header.c_str());
         }
-        for (int i = 0; i < count; ++i) {
-            if (coins[i].slot) continue;
-            for (int slot = 1; slot <= 3; ++slot) {
-                if (used[slot]) continue;
-                used[slot] = true;
-                coins[i].slot = slot;
-                break;
+        bool form = setFormToken(req);
+        if (form) {
+            headers.clear();
+            bool contentType = false;
+            for (auto const& h : old) {
+                std::string name = h.c_str();
+                name.resize(name.find(':') == std::string::npos ? name.size() : name.find(':'));
+                std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) {
+                    return static_cast<char>(std::tolower(c));
+                });
+                auto trimmed = string::trim(name);
+                if (trimmed == "content-type") contentType = true;
+                if (!isTokenHeader(h.c_str()) && trimmed != "content-length") headers.push_back(h);
             }
+            if (!contentType) headers.push_back("Content-Type: application/x-www-form-urlencoded");
+            auto header = std::string("X-GDPS-Token: ") + s_token;
+            headers.push_back(header.c_str());
         }
-        for (int i = count - 1; i >= 0; --i) {
-            auto const& coin = coins[i];
-            auto object = std::string_view(raw).substr(coin.start, coin.length);
-            std::string_view key, value;
-            std::string result = "1," + goldID;
-            while (gdpsNextPair(object, key, value)) {
-                if (key == "1" || key == "12") continue;
-                result += ',';
-                result += key;
-                result += ',';
-                result += value;
-            }
-            result += ",12," + std::to_string(coin.slot);
-            raw.replace(coin.start, coin.length, result);
+        req->setHeaders(headers);
+        bool present = false;
+        for (auto const& h : req->getHeaders()) {
+            if (isTokenHeader(h.c_str())) present = true;
         }
-        return count;
+        log::info("GDPS Auth: ruta={} cabecera_token={} token_POST={} bytes_POST={} token_valido={}",
+                  safePath(req->getUrl()), present, form, req->getRequestDataSize(), hasToken());
     }
 
-    struct GDPSData {
-        std::string encoded;
-        std::string error;
-        int coins = 0;
+    void failRequest(CCHttpRequest* req, int code) {
+        req->retain();
+        Loader::get()->queueInMainThread([req, code] {
+            auto* response = new CCHttpResponse(req);
+            response->setSucceed(false);
+            response->setResponseCode(code);
+            response->setErrorBuffer("GDPS Token System: authentication failed");
+            auto* target = req->getTarget();
+            SEL_HttpResponse selector = req->getSelector();
+            if (target && selector) {
+                (target->*selector)(CCHttpClient::getInstance(), response);
+            }
+            response->release();
+            req->release();
+        });
+    }
+
+    void flushPending() {
+        auto pending = std::move(s_pending);
+        s_pending.clear();
+        if (!pending.empty()) {
+            log::info("GDPS Auth: enviando {} peticiones pendientes; token valido={}", pending.size(), hasToken());
+        }
+        for (auto* req : pending) {
+            if (!hasToken()) {
+                failRequest(req, s_authError);
+                req->release();
+                continue;
+            }
+            setTokenHeader(req);
+            auto* previous = s_replay;
+            s_replay = req;
+            CCHttpClient::getInstance()->send(req);
+            s_replay = previous;
+            req->release();
+        }
+    }
+
+    void requestToken() {
+        if (!kTokenSystemExperimental) return;
+        if (std::string_view(kBootstrapKey).size() != 64 || kBase.substr(8) == "example.org") {
+            static bool warned = false;
+            if (!warned) log::warn("GDPS Auth: configura la clave y el dominio antes de usar el mod");
+            warned = true;
+            s_authError = 503;
+            return;
+        }
+        auto started = Clock::now();
+        if (s_fetching || started < s_retry) return;
+        s_fetching = true;
+        auto attempt = ++s_attempt;
+        log::info("GDPS Auth: POST gdps_token.php (intento {}, {})", attempt,
+                  hasToken() ? "renovacion" : "token inicial");
+        async::spawn(
+            web::WebRequest()
+                .userAgent("GDPS/2.1.2")
+                .header("X-GDPS-Key", kBootstrapKey)
+                .header("Content-Type", "application/json")
+                .bodyString(fmt::format("{{\"key\":\"{}\"}}", kBootstrapKey))
+                .followRedirects(false)
+                .timeout(asp::Duration::fromSecs(15))
+                .post(kTokenURL),
+            [started, attempt](web::WebResponse response) {
+                s_fetching = false;
+                auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
+                log::info("GDPS Auth: respuesta intento {} HTTP {} ({} ms, {} bytes)",
+                          attempt, response.code(), elapsed, response.data().size());
+                auto body = response.string();
+                if (response.ok() && body) {
+                    auto value = string::trim(body.unwrap());
+                    if (isHexToken(value) && Clock::now() < started + 840s) {
+                        s_token = std::move(value);
+                        s_expiry = started + 840s;
+                        s_refresh = started + 600s;
+                        s_retry = {};
+                        s_authError = 503;
+                        log::info("GDPS Auth: TOKEN OK; renovacion en 600 s, margen local 60 s");
+                        flushPending();
+                        return;
+                    }
+                    log::warn("GDPS Auth: HTTP exitoso pero token invalido ({} caracteres)", value.size());
+                } else if (response.code() == 403) {
+                    log::warn("GDPS Auth: HTTP 403; clave rechazada o firewall del hosting");
+                } else if (response.code() == 404) {
+                    log::warn("GDPS Auth: HTTP 404; revisar ruta de gdps_token.php");
+                } else if (response.code() == 405) {
+                    log::warn("GDPS Auth: HTTP 405; el servidor no acepta POST");
+                } else if (response.code() == 429) {
+                    log::warn("GDPS Auth: HTTP 429; limite de emision alcanzado");
+                } else if (response.code() == 503 || response.code() == 500) {
+                    log::warn("GDPS Auth: error PHP/SQL; revisar error_log de cPanel");
+                } else if (response.redirected()) {
+                    log::warn("GDPS Auth: redireccion HTTP no permitida; revisar URL y SSL");
+                } else {
+                    log::warn("GDPS Auth: fallo de red o respuesta no esperada (codigo {})", response.code());
+                }
+                if (body) {
+                    auto value = string::trim(body.unwrap());
+                    for (auto code : {"ERR_METHOD", "ERR_KEY_MISSING", "ERR_KEY_INVALID", "ERR_DB_CONFIG", "ERR_DB_CONNECT", "ERR_RATE_LIMIT", "ERR_SQL"}) {
+                        if (value == code) {
+                            log::warn("GDPS Auth: diagnostico PHP {}", code);
+                            break;
+                        }
+                    }
+                }
+                const int code = response.code();
+                s_authError = (code >= 400 && code <= 599) ? code : 503;
+                s_retry = Clock::now() + 30s;
+                log::warn("GDPS Auth: reintento en 30 s; token anterior valido={}", hasToken());
+                flushPending();
+            }
+        );
+    }
+
+    void refreshIfNeeded() {
+        if (kTokenSystemExperimental && (!hasToken() || Clock::now() >= s_refresh)) requestToken();
+    }
+
+    class TokenTimer : public CCObject {
+    public:
+        void tick(float) {
+            refreshIfNeeded();
+        }
     };
 
-    GDPSData gdpsLoad(int id) {
-        auto info = gdpsInfo(id);
-        auto dir = Mod::get()->getResourcesDir();
-        auto number = std::to_string(id);
-        auto title = std::string(info.title);
-        auto name = number + ".gdlvl";
-        auto fileData = file::readString(dir / name);
-        if (!fileData) {
-            name = title + ".gdlvl";
-            fileData = file::readString(dir / name);
-        }
-        if (!fileData) return {{}, fmt::format("Missing {}.gdlvl or {}.gdlvl", id, title)};
-        auto raw = gdpsDecode(std::move(fileData).unwrap());
-        auto count = gdpsGoldCoins(raw);
-        if (count == -2) return {{}, name + " contains more than 3 coins."};
-        if (count < 0) return {{}, name + " contains invalid or empty level data."};
-        if (count != info.coins) {
-            log::warn("GDPS: {} contains {} coins, expected {}. Using the file count.", name, count, info.coins);
-        }
-        auto encoded = cocos2d::ZipUtils::compressString(raw, false, 6, 0);
-        if (encoded.empty()) return {{}, "Unable to encode " + name};
-        log::info("GDPS: loaded {} for level {} with {} secret coins", name, id, count);
-        return {std::move(encoded), {}, count};
+    void startTimer() {
+        if (!kTokenSystemExperimental || s_timerStarted) return;
+        auto* scheduler = CCDirector::get()->getScheduler();
+        if (!scheduler) return;
+        auto* timer = new TokenTimer();
+        scheduler->scheduleSelector(schedule_selector(TokenTimer::tick), timer, 5.f, false);
+        timer->release();
+        s_timerStarted = true;
+        log::info("GDPS Auth: temporizador de renovacion activo (5 s)");
     }
 
-    GDPSData const& gdpsData(int id) {
-        static std::array<GDPSData, GDPSLevels.size()> cache{};
-        static std::array<std::once_flag, GDPSLevels.size()> flags{};
-        static GDPSData const unknown{{}, "Unregistered level"};
-        auto pos = std::find(GDPSLevels.begin(), GDPSLevels.end(), id);
-        if (pos == GDPSLevels.end()) return unknown;
-        auto i = static_cast<std::size_t>(pos - GDPSLevels.begin());
-        std::call_once(flags[i], [i, id] {
-            cache[i] = gdpsLoad(id);
-            if (!cache[i].error.empty()) log::error("GDPS: {}", cache[i].error);
-        });
-        return cache[i];
+    std::string_view afterHost(std::string_view url, std::string_view host) {
+        auto schemeEnd = url.find("://");
+        if (schemeEnd == std::string_view::npos) return {};
+        auto scheme = url.substr(0, schemeEnd);
+        if (scheme != "https" && scheme != "http") return {};
+        url.remove_prefix(schemeEnd + 3);
+        auto end = url.find_first_of("/?#");
+        if (url.substr(0, end) != host || end == std::string_view::npos) return {};
+        return url.substr(end);
     }
 
-    void gdpsConfigureLevel(GJGameLevel* level, int id, bool noString) {
-        auto info = gdpsInfo(id);
-        level->m_levelID = id;
-        level->m_levelType = GJLevelType::Main;
-        level->m_levelName = info.title;
-        level->m_audioTrack = id;
-        level->m_stars = info.stars;
-        level->m_difficulty = info.difficulty;
-        level->m_demon = info.demon;
-        level->m_coins = info.coins;
-        level->m_levelLength = info.levelLength;
-        level->m_requiredCoins = info.requiredCoins;
-        if (!noString) {
-            auto const& data = gdpsData(id);
-            level->m_levelString = data.encoded;
-            if (data.error.empty()) level->m_coins = data.coins;
-        }
-    }
-
-    int gdpsPageIndex(int page) {
-        constexpr int count = static_cast<int>(GDPSLevels.size());
-        return (page % count + count) % count;
-    }
-
-    ccColor3B gdpsPageColor(int page) {
-        return GameManager::sharedState()->colorForIdx(gdpsInfo(GDPSLevels[gdpsPageIndex(page)]).color);
+    bool isProtected(std::string_view url) {
+        if (!url.starts_with(kBase) || url.size() <= kBase.size() || url[kBase.size()] != '/') return false;
+        auto path = url.substr(kBase.size());
+        path = path.substr(0, path.find_first_of("?#"));
+        return path.ends_with(".php") && path != "/gdps_token.php";
     }
 }
 
-class $modify(GDPSLocalLevels, LocalLevelManager) {
-    $override std::string getMainLevelString(int id) {
-        if (gdpsInfo(id).title) return gdpsData(id).encoded;
-        return LocalLevelManager::getMainLevelString(id);
-    }
-};
-
-class $modify(GDPSLevelTools, LevelTools) {
-    $override static bool verifyLevelIntegrity(std::string data, int id) {
-        if (!gdpsInfo(id).title) return LevelTools::verifyLevelIntegrity(std::move(data), id);
-        auto const& saved = gdpsData(id);
-        return !data.empty() && !saved.encoded.empty() &&
-            data == cocos2d::ZipUtils::decompressString(saved.encoded, false, 0);
-    }
-
-    $override static std::string getAudioTitle(int id) {
-        if (auto title = gdpsInfo(id).title) return title;
-        return LevelTools::getAudioTitle(id);
-    }
-
-    $override static std::string getAudioFileName(int id) {
-        if (auto title = gdpsInfo(id).title)
-            return Mod::get()->expandSpriteName(std::string(title) + ".ogg");
-        return LevelTools::getAudioFileName(id);
-    }
-
-};
-
-class $modify(GDPSMainLevelManager, GameLevelManager) {
-    $override GJGameLevel* getMainLevel(int id, bool noString) {
-        if (!gdpsInfo(id).title) return GameLevelManager::getMainLevel(id, noString);
-        auto key = std::to_string(id);
-        auto level = m_mainLevels ? typeinfo_cast<GJGameLevel*>(m_mainLevels->objectForKey(key)) : nullptr;
-        if (!level) {
-            level = GJGameLevel::create();
-            if (!level) return nullptr;
-            if (m_mainLevels) m_mainLevels->setObject(level, key);
+class $modify(GDPSTokenMenu, MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) return false;
+        if (kTokenSystemExperimental) {
+            startTimer();
+            refreshIfNeeded();
         }
-        gdpsConfigureLevel(level, id, noString);
-        return level;
-    }
-};
-#ifndef GEODE_IS_IOS
-class $modify(GDPSCoinKeys, GameStatsManager) {
-    $override bool isSecretCoinValid(std::string key) {
-        if (key.starts_with("unique_")) {
-            for (int id : GDPSLevels) {
-                auto prefix = "unique_" + std::to_string(id) + "_";
-                if (key.size() == prefix.size() + 1 && key.starts_with(prefix) &&
-                    key.back() >= '1' && key.back() <= '3') return true;
-            }
-        }
-        return GameStatsManager::isSecretCoinValid(std::move(key));
-    }
-};
-#endif
-
-class $modify(GDPSLevelPage, LevelPage) {
-    $override void onPlay(CCObject* sender) {
-        if (m_level && m_level->m_levelType == GJLevelType::Main) {
-            int id = m_level->m_levelID.value();
-            if (gdpsInfo(id).title) {
-                auto const& data = gdpsData(id);
-                if (!data.error.empty()) {
-                    FLAlertLayer::create("GDPS", data.error, "OK")->show();
-                    return;
-                }
-                m_level->m_coins = data.coins;
-                m_level->m_levelString = data.encoded;
-            }
-        }
-        LevelPage::onPlay(sender);
-    }
-};
-
-class $modify(GDPSLevelSelectLayer, LevelSelectLayer) {
-    bool init(int pageID) {
-        if (!LevelSelectLayer::init(pageID)) return false;
-        if (!m_scrollLayer || !m_scrollLayer->m_dynamicObjects || !m_scrollLayer->m_dots) {
-            return true;
-        }
-
-        auto manager = GameLevelManager::get();
-        if (!manager) return true;
-        std::array<GJGameLevel*, GDPSLevels.size()> levels{};
-        for (std::size_t i = 0; i < levels.size(); ++i) {
-            levels[i] = manager->getMainLevel(GDPSLevels[i], true);
-            if (!levels[i]) return true;
-        }
-
-        int currentPage = gdpsPageIndex(m_scrollLayer->m_page);
-        m_scrollLayer->m_dynamicObjects->removeAllObjects();
-        for (auto level : levels) {
-            m_scrollLayer->m_dynamicObjects->addObject(level);
-        }
-
-        for (auto dot : CCArrayExt<CCSprite*>(m_scrollLayer->m_dots)) {
-            dot->removeFromParent();
-        }
-        m_scrollLayer->m_dots->removeAllObjects();
-
-        int levelCount = static_cast<int>(levels.size());
-        auto batchNode = CCSpriteBatchNode::create("smallDot.png", levelCount);
-        m_scrollLayer->addChild(batchNode, 5);
-        for (int i = 0; i < levelCount; ++i) {
-            auto dot = CCSprite::create("smallDot.png");
-            batchNode->addChild(dot);
-            m_scrollLayer->m_dots->addObject(dot);
-        }
-
-        m_scrollLayer->m_page = currentPage;
-        m_scrollLayer->updateDots(0.f);
-        m_scrollLayer->updatePages();
-        m_scrollLayer->moveToPage(currentPage);
-        m_scrollLayer->repositionPagesLooped();
-        gdpsApplyColor(gdpsPageColor(currentPage));
         return true;
     }
+};
 
-    void gdpsApplyColor(ccColor3B color) {
-        if (m_backgroundSprite) m_backgroundSprite->setColor(color);
-        if (m_groundLayer && m_groundLayer->m_ground1Sprite) {
-            m_groundLayer->updateGround01Color(color);
+class $modify(GDPSHttpClient, CCHttpClient) {
+    void send(CCHttpRequest* req) {
+        if (!req || !req->getUrl() || req == s_replay) return CCHttpClient::send(req);
+
+        std::string url = req->getUrl();
+        auto ngPath = afterHost(url, "www.newgrounds.com");
+        if (ngPath.empty()) ngPath = afterHost(url, "newgrounds.com");
+        constexpr std::string_view musicPrefix = "/audio/download/";
+        if (ngPath.starts_with(musicPrefix)) {
+            auto id = ngPath.substr(musicPrefix.size());
+            id = id.substr(0, id.find_first_of("?#"));
+            if (!id.empty() && std::all_of(id.begin(), id.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+                if (kBase.substr(8) == "example.org") {
+                    log::warn("GDPS: configura el dominio del servidor");
+                    return failRequest(req, 503);
+                }
+                auto target = std::string(kBase) + "/music/" + std::string(id) + ".mp3";
+                req->setUrl(target.c_str());
+            }
+            return CCHttpClient::send(req);
         }
-        if (m_groundLayer && m_groundLayer->m_ground2Sprite) {
-            m_groundLayer->updateGround02Color(color);
+
+        auto path = afterHost(url, "www.boomlings.com");
+        if (path.empty()) path = afterHost(url, "boomlings.com");
+        if (!path.empty()) {
+            if (kBase.substr(8) == "example.org") {
+                log::warn("GDPS: configura el dominio del servidor");
+                return failRequest(req, 503);
+            }
+            constexpr std::string_view dbPrefix = "/database/";
+            std::string target = std::string(kBase) + "/";
+            if (path.starts_with(dbPrefix)) target += path.substr(dbPrefix.size());
+            log::info("GDPS Auth: redireccion {} -> {}", safePath(url), safePath(target));
+            req->setUrl(target.c_str());
+            url = std::move(target);
         }
-    }
 
-    void scrollLayerMoved(CCPoint position) override {
-        LevelSelectLayer::scrollLayerMoved(position);
-        if (!m_scrollLayer || !m_scrollLayer->m_dynamicObjects ||
-            m_scrollLayer->m_dynamicObjects->count() != GDPSLevels.size()) return;
+        if (!kTokenSystemExperimental || !isProtected(url)) return CCHttpClient::send(req);
 
-        float width = m_scrollLayer->getContentSize().width - m_scrollLayer->m_pageOffset;
-        if (width <= 0.f) return;
-        float page = -position.x / width;
-        if (!std::isfinite(page)) return;
-        int left = static_cast<int>(std::floor(page));
-        float t = page - static_cast<float>(left);
-        auto a = gdpsPageColor(left);
-        auto b = gdpsPageColor(left + 1);
-        auto blend = [t](unsigned char from, unsigned char to) {
-            return static_cast<unsigned char>(from + (to - from) * t + 0.5f);
-        };
-        gdpsApplyColor(ccc3(blend(a.r, b.r), blend(a.g, b.g), blend(a.b, b.b)));
+        refreshIfNeeded();
+        if (hasToken()) {
+            log::debug("GDPS Auth: peticion PHP con token");
+            setTokenHeader(req);
+            return CCHttpClient::send(req);
+        }
+
+        if (s_fetching && s_pending.size() < 64) {
+            req->retain();
+            s_pending.push_back(req);
+            log::info("GDPS Auth: en cola {} ({} pendientes)", safePath(url), s_pending.size());
+            return;
+        }
+
+        log::warn("GDPS Auth: peticion cancelada por falta de token (HTTP {})", s_authError);
+        failRequest(req, s_authError);
     }
 };
+
+class $modify(GDPSAuthResponse, GameLevelManager) {
+    void onProcessHttpRequestCompleted(CCHttpClient* client, CCHttpResponse* response) {
+        if (kTokenSystemExperimental && response) {
+            auto* req = response->getHttpRequest();
+            if (req && req->getUrl() && isProtected(req->getUrl())) {
+                auto* data = response->getResponseData();
+                auto size = data ? data->size() : 0;
+                std::string_view body;
+                if (size) body = std::string_view(data->data(), size);
+                while (!body.empty() && (body.front() == ' ' || body.front() == '\n' || body.front() == '\r' || body.front() == '\t')) body.remove_prefix(1);
+                while (!body.empty() && (body.back() == ' ' || body.back() == '\n' || body.back() == '\r' || body.back() == '\t' || body.back() == '\0')) body.remove_suffix(1);
+                auto kind = body.empty() ? "VACIO" : body == "-1" ? "-1" : body == "-2" ? "-2" : body.front() == '<' ? "HTML_O_XML" : "DATOS";
+                log::info("GDPS Auth: RESPUESTA {} HTTP {} bytes={} resultado={}",
+                          safePath(req->getUrl()), response->getResponseCode(), size, kind);
+            }
+        }
+        GameLevelManager::onProcessHttpRequestCompleted(client, response);
+    }
+};
+
+$on_mod(Loaded) {
+    log::info("Token System (Experimental): {}", kTokenSystemExperimental ? "True" : "False");
+}
