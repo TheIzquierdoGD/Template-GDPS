@@ -72,75 +72,77 @@ class $modify(GameToolbox) {
 };
 
 struct HookAchievementBar : geode::Modify<HookAchievementBar, AchievementBar> {
-	bool init(char const* title, char const* desc, char const* icon, bool quest) {
-		if (!AchievementBar::init(title, desc, icon, quest))
-			return false;
-		
-		if (m_achievementGlowSprite) m_achievementGlowSprite->setVisible(false);
-		if (m_bg) m_bg->setContentSize({ 300.f, 70.f });
-		if (m_layerColor) m_layerColor->setPositionY(35.f);
-		if (m_titleLabel) m_titleLabel->setPositionY(11.5f);
+    bool init(char const* title, char const* desc, char const* icon, bool quest) {
+        if (!AchievementBar::init(title, desc, icon, quest))
+            return false;
 
-		if (!geode::Mod::get()->getSettingValue<bool>("squareColour"))
-			return true;
-		
-		std::string iconStr = icon ? icon : "";
-		if (!quest && iconStr.starts_with("color")) {
-			auto sfc = cocos2d::CCSpriteFrameCache::get();
-			if (m_achievementDescription) m_achievementDescription->setString("Unlocked new Color!");
+        if (m_achievementGlowSprite) m_achievementGlowSprite->setVisible(false);
+        if (m_bg) m_bg->setContentSize({ 300.f, 70.f });
+        if (m_layerColor) m_layerColor->setPositionY(35.f);
+        if (m_titleLabel) m_titleLabel->setPositionY(11.5f);
 
-			if (auto item = typeinfo_cast<GJItemIcon*>(m_achievementSprite)) {
-				if (item->m_player) {
+        if (!geode::Mod::get()->getSettingValue<bool>("squareColour"))
+            return true;
+
+        std::string iconStr = icon ? icon : "";
+        if (!quest && iconStr.starts_with("color")) {
+            auto sfc = cocos2d::CCSpriteFrameCache::get();
+            if (m_achievementDescription) m_achievementDescription->setString("Unlocked new Color!");
+
+            if (auto item = typeinfo_cast<GJItemIcon*>(m_achievementSprite)) {
+                if (item->m_player) {
                     if (auto frame = sfc->spriteFrameByName("playerSquare_001.png"))
                         item->m_player->setDisplayFrame(frame);
                 }
-			}
-		}
-	
-		return true;
-	}
-	
-	void show() {
-		auto scene = cocos2d::CCScene::get();
-		auto director = cocos2d::CCDirector::get();
-		
-		int highestZ = scene->getHighestChildZ();
-		highestZ++;
-		
-		scene->addChild(this, highestZ);
-		
-		this->setPositionY(director->getScreenTop() + 2.f);
-		
-		auto moveDown = cocos2d::CCEaseInOut::create(cocos2d::CCMoveBy::create(1.f, ccp(.0f, -74)), 2.f);
-		auto delay1P5 = cocos2d::CCDelayTime::create(1.5f);
-		
-		auto moveUp = cocos2d::CCEaseInOut::create(cocos2d::CCMoveBy::create(1.f, ccp(.0f, 74)), 2.f);
-		auto callFunc = cocos2d::CCCallFunc::create(AchievementNotifier::sharedState(), callfunc_selector(AchievementNotifier::achievementDisplayFinished));
-		
-		auto sequence = cocos2d::CCSequence::create(
-			moveDown,
-			delay1P5,
-			moveUp,
-			callFunc,
-			0
-		);
-		this->runAction(sequence);
-	}
+            }
+        }
+
+        return true;
+    }
+
+#ifndef GEODE_IS_IOS
+    void show() {
+        auto scene = cocos2d::CCScene::get();
+        auto director = cocos2d::CCDirector::get();
+
+        int highestZ = scene->getHighestChildZ();
+        highestZ++;
+
+        scene->addChild(this, highestZ);
+
+        this->setPositionY(director->getScreenTop() + 2.f);
+
+        auto moveDown = cocos2d::CCEaseInOut::create(cocos2d::CCMoveBy::create(1.f, ccp(.0f, -74)), 2.f);
+        auto delay1P5 = cocos2d::CCDelayTime::create(1.5f);
+
+        auto moveUp = cocos2d::CCEaseInOut::create(cocos2d::CCMoveBy::create(1.f, ccp(.0f, 74)), 2.f);
+        auto callFunc = cocos2d::CCCallFunc::create(AchievementNotifier::sharedState(), callfunc_selector(AchievementNotifier::achievementDisplayFinished));
+
+        auto sequence = cocos2d::CCSequence::create(
+            moveDown,
+            delay1P5,
+            moveUp,
+            callFunc,
+            0
+        );
+        this->runAction(sequence);
+    }
+#endif
 };
 
 #ifdef DEBUG_BUILD
 
 class $modify(MenuLayer) {
-	void keyDown(cocos2d::enumKeyCodes key, double timestamp) {
-		if (key == cocos2d::enumKeyCodes::KEY_G) {
-			AchievementNotifier::sharedState()->notifyAchievement("Quest Complete!", "Collect 200 Mana Orbs", "currencyOrbIcon_001.png", true);
-		} 
+    void keyDown(cocos2d::enumKeyCodes key, double timestamp) {
+        if (key == cocos2d::enumKeyCodes::KEY_G) {
+            AchievementNotifier::sharedState()->notifyAchievement("Quest Complete!", "Collect 200 Mana Orbs", "currencyOrbIcon_001.png", true);
+        }
 
-		if (key == cocos2d::enumKeyCodes::KEY_D) {
-			AchievementNotifier::sharedState()->notifyAchievement("Test Achievement", "Test", "color_11", false);
-		}
-		MenuLayer::keyDown(key, timestamp);
-	}
+        if (key == cocos2d::enumKeyCodes::KEY_D) {
+            AchievementNotifier::sharedState()->notifyAchievement("Test Achievement", "Test", "color_11", false);
+        }
+        MenuLayer::keyDown(key, timestamp);
+    }
 };
 #endif
 
