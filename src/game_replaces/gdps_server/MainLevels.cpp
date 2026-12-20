@@ -262,7 +262,7 @@ namespace {
             name = title + ".gdlvl";
             fileData = file::readString(dir / name);
         }
-        if (!fileData) return {{}, fmt::format("Missing {}.gdlvl or {}.gdlvl", id, title)};
+        if (!fileData) return {{}, fmt::format("Missing {}.gdlvl or {}.gdlvl", id, title)}; 
         auto raw = gdpsDecode(std::move(fileData).unwrap());
         auto count = gdpsGoldCoins(raw);
         if (count == -2) return {{}, name + " contains more than 3 coins."};

@@ -17,7 +17,14 @@ using namespace cocos2d::extension;
 namespace {
     constexpr bool kTokenSystemExperimental = true;
     constexpr std::string_view kBase = "https://template.ps.fhgdps.com";
-    constexpr auto kTokenURL = "https://template.ps.fhgdps.com/gdps_token.php";
+    static_assert(kBase.starts_with("https://") && kBase.size() > 8 &&
+        kBase.substr(8).find_first_of("/?#@ \\") == std::string_view::npos,
+        "Use an HTTPS origin without a trailing slash");
+
+    std::string const& tokenURL() {
+        static const auto url = std::string(kBase) + "/gdps_token.php";
+        return url;
+    }
     constexpr auto kBootstrapKey = "a7f39c82e1b604d95f2a8c73b0e619d4c8f527a1e93b064df1c85a729e4d306b";
     using Clock = std::chrono::steady_clock;
     using namespace std::chrono_literals;
@@ -144,7 +151,7 @@ namespace {
         for (auto const& h : req->getHeaders()) {
             if (isTokenHeader(h.c_str())) present = true;
         }
-        log::info("GDPS Auth: ruta={} cabecera_token={} token_POST={} bytes_POST={} token_valido={}",
+        log::debug("GDPS Auth: ruta={} cabecera_token={} token_POST={} bytes_POST={} token_valido={}",
                   safePath(req->getUrl()), present, form, req->getRequestDataSize(), hasToken());
     }
 
@@ -165,15 +172,22 @@ namespace {
         });
     }
 
+    bool isProtected(std::string_view url);
+
     void flushPending() {
         auto pending = std::move(s_pending);
         s_pending.clear();
         if (!pending.empty()) {
-            log::info("GDPS Auth: enviando {} peticiones pendientes; token valido={}", pending.size(), hasToken());
+            log::debug("GDPS Auth: enviando {} peticiones pendientes; token valido={}", pending.size(), hasToken());
         }
         for (auto* req : pending) {
             if (!hasToken()) {
                 failRequest(req, s_authError);
+                req->release();
+                continue;
+            }
+            if (!req->getUrl() || !isProtected(req->getUrl())) {
+                failRequest(req, 403);
                 req->release();
                 continue;
             }
@@ -209,7 +223,7 @@ namespace {
                 .bodyString(fmt::format("{{\"key\":\"{}\"}}", kBootstrapKey))
                 .followRedirects(false)
                 .timeout(asp::Duration::fromSecs(15))
-                .post(kTokenURL),
+                .post(tokenURL()),
             [started, attempt](web::WebResponse response) {
                 s_fetching = false;
                 auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
@@ -295,6 +309,14 @@ namespace {
         return url.substr(end);
     }
 
+    std::string databaseTarget(std::string_view url) {
+        auto path = afterHost(url, "www.boomlings.com");
+        if (path.empty()) path = afterHost(url, "boomlings.com");
+        constexpr std::string_view prefix = "/database";
+        if (!path.starts_with("/database/")) return {};
+        return std::string(kBase) + std::string(path.substr(prefix.size()));
+    }
+
     bool isProtected(std::string_view url) {
         if (!url.starts_with(kBase) || url.size() <= kBase.size() || url[kBase.size()] != '/') return false;
         auto path = url.substr(kBase.size());
@@ -336,17 +358,9 @@ class $modify(GDPSHttpClient, CCHttpClient) {
             return CCHttpClient::send(req);
         }
 
-        auto path = afterHost(url, "www.boomlings.com");
-        if (path.empty()) path = afterHost(url, "boomlings.com");
-        if (!path.empty()) {
-            if (kBase.substr(8) == "example.org") {
-                log::warn("GDPS: configura el dominio del servidor");
-                return failRequest(req, 503);
-            }
-            constexpr std::string_view dbPrefix = "/database/";
-            std::string target = std::string(kBase) + "/";
-            if (path.starts_with(dbPrefix)) target += path.substr(dbPrefix.size());
-            log::info("GDPS Auth: redireccion {} -> {}", safePath(url), safePath(target));
+        if (auto target = databaseTarget(url); !target.empty()) {
+            if (kBase.substr(8) == "example.org") return failRequest(req, 503);
+            log::debug("GDPS: {} -> {}", safePath(url), safePath(target));
             req->setUrl(target.c_str());
             url = std::move(target);
         }
@@ -363,7 +377,7 @@ class $modify(GDPSHttpClient, CCHttpClient) {
         if (s_fetching && s_pending.size() < 64) {
             req->retain();
             s_pending.push_back(req);
-            log::info("GDPS Auth: en cola {} ({} pendientes)", safePath(url), s_pending.size());
+            log::debug("GDPS Auth: en cola {} ({} pendientes)", safePath(url), s_pending.size());
             return;
         }
 
@@ -384,7 +398,7 @@ class $modify(GDPSAuthResponse, GameLevelManager) {
                 while (!body.empty() && (body.front() == ' ' || body.front() == '\n' || body.front() == '\r' || body.front() == '\t')) body.remove_prefix(1);
                 while (!body.empty() && (body.back() == ' ' || body.back() == '\n' || body.back() == '\r' || body.back() == '\t' || body.back() == '\0')) body.remove_suffix(1);
                 auto kind = body.empty() ? "VACIO" : body == "-1" ? "-1" : body == "-2" ? "-2" : body.front() == '<' ? "HTML_O_XML" : "DATOS";
-                log::info("GDPS Auth: RESPUESTA {} HTTP {} bytes={} resultado={}",
+                log::debug("GDPS Auth: RESPUESTA {} HTTP {} bytes={} resultado={}",
                           safePath(req->getUrl()), response->getResponseCode(), size, kind);
             }
         }
@@ -393,5 +407,6 @@ class $modify(GDPSAuthResponse, GameLevelManager) {
 };
 
 $on_mod(Loaded) {
+    log::info("GDPS: servidor de la sesion {}", kBase);
     log::info("Token System (Experimental): {}", kTokenSystemExperimental ? "True" : "False");
 }
