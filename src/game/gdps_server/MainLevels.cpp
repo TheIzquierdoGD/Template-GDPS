@@ -107,7 +107,7 @@ namespace {
                     .coins = 3,
                     .levelLength = 3,
                     .requiredCoins = 12,
-                    .color = 11
+                    .color = 12
                 };
             default:
                 return {};
