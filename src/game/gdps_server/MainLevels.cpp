@@ -4,6 +4,7 @@
 #include <Geode/modify/LocalLevelManager.hpp>
 #include <Geode/modify/LevelSelectLayer.hpp>
 #include <Geode/modify/LevelPage.hpp>
+#include <Geode/modify/PlayLayer.hpp>
 #include <Geode/binding/GameLevelManager.hpp>
 #include <Geode/binding/GameManager.hpp>
 #include <Geode/binding/GJGameLevel.hpp>
@@ -38,7 +39,7 @@ namespace {
         int coins;
         int levelLength;
         int requiredCoins;
-        int color;
+        ccColor3B color;
     };
 
     constexpr GDPSLevelInfo gdpsInfo(int levelID) {
@@ -52,7 +53,7 @@ namespace {
                     .coins = 3,
                     .levelLength = 3,
                     .requiredCoins = 0,
-                    .color = 5
+                    .color = {0, 125, 255}
                 };
             case 602:
                 return {
@@ -63,7 +64,7 @@ namespace {
                     .coins = 3,
                     .levelLength = 3,
                     .requiredCoins = 0,
-                    .color = 7
+                    .color = {125, 0, 255}
                 };
             case 603:
                 return {
@@ -74,7 +75,7 @@ namespace {
                     .coins = 3,
                     .levelLength = 3,
                     .requiredCoins = 0,
-                    .color = 8
+                    .color = {255, 0, 255}
                 };
             case 604:
                 return {
@@ -85,7 +86,7 @@ namespace {
                     .coins = 3,
                     .levelLength = 3,
                     .requiredCoins = 0,
-                    .color = 10
+                    .color = {255, 0, 0}
                 };
             case 605:
                 return {
@@ -96,7 +97,7 @@ namespace {
                     .coins = 3,
                     .levelLength = 3,
                     .requiredCoins = 0,
-                    .color = 11
+                    .color = {255, 125, 0}
                 };
             case 606:
                 return {
@@ -107,7 +108,7 @@ namespace {
                     .coins = 3,
                     .levelLength = 3,
                     .requiredCoins = 12,
-                    .color = 12
+                    .color = {145, 20, 45}
                 };
             default:
                 return {};
@@ -320,6 +321,8 @@ namespace {
         }
     }
 
+    int gdpsReturnPage = -1;
+
     int gdpsPageIndex(int page) {
         constexpr int count = static_cast<int>(GDPSLevels.size()) + 1;
         return (page % count + count) % count;
@@ -328,7 +331,7 @@ namespace {
     ccColor3B gdpsPageColor(int page) {
         auto index = gdpsPageIndex(page);
         if (index == static_cast<int>(GDPSLevels.size())) return ccc3(28, 28, 28);
-        return GameManager::sharedState()->colorForIdx(gdpsInfo(GDPSLevels[index]).color);
+        return gdpsInfo(GDPSLevels[index]).color;
     }
 }
 
@@ -409,9 +412,22 @@ class $modify(GDPSLevelPage, LevelPage) {
     }
 };
 
+class $modify(GDPSPlayedLevel, PlayLayer) {
+    $override bool init(GJGameLevel* level, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, dontCreateObjects)) return false;
+        gdpsReturnPage = -1;
+        if (level && level->m_levelType == GJLevelType::Main) {
+            auto it = std::find(GDPSLevels.begin(), GDPSLevels.end(), level->m_levelID.value());
+            if (it != GDPSLevels.end()) gdpsReturnPage = static_cast<int>(it - GDPSLevels.begin());
+        }
+        return true;
+    }
+};
+
 class $modify(GDPSMainCarousel, LevelSelectLayer) {
     bool init(int pageID) {
-        if (!LevelSelectLayer::init(pageID)) return false;
+        int target = gdpsReturnPage;
+        if (!LevelSelectLayer::init(target >= 0 ? target : pageID)) return false;
         if (!m_scrollLayer || !m_scrollLayer->m_dynamicObjects || !m_scrollLayer->m_dots) {
             return true;
         }
@@ -429,7 +445,8 @@ class $modify(GDPSMainCarousel, LevelSelectLayer) {
         comingSoon->m_levelID = -1;
         comingSoon->m_levelType = GJLevelType::Main;
         comingSoon->m_levelName = "Coming Soon!";
-        int currentPage = gdpsPageIndex(m_scrollLayer->m_page);
+        int currentPage = target >= 0 ? target : gdpsPageIndex(m_scrollLayer->m_page);
+        gdpsReturnPage = -1;
         m_scrollLayer->m_dynamicObjects->removeAllObjects();
         for (auto level : levels) {
             m_scrollLayer->m_dynamicObjects->addObject(level);
