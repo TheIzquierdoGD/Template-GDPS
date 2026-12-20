@@ -11,10 +11,9 @@
 #include <Geode/binding/FLAlertLayer.hpp>
 #include <Geode/cocos/support/zip_support/ZipUtils.h>
 #include <Geode/utils/file.hpp>
-#ifdef GEODE_IS_IOS
 #include <Geode/modify/GameLevelManager.hpp>
 #include <Geode/binding/GJGroundLayer.hpp>
-#else
+#ifndef GEODE_IS_IOS
 #include <Geode/modify/GameStatsManager.hpp>
 #endif
 
@@ -259,9 +258,8 @@ namespace {
         auto title = std::string(info.title);
         auto name = number + ".gdlvl";
         auto fileData = file::readString(dir / name);
-        for (auto const& other : {title + ".gdlvl", number + ".gdl", title + ".gdl"}) {
-            if (fileData) break;
-            name = other;
+        if (!fileData) {
+            name = title + ".gdlvl";
             fileData = file::readString(dir / name);
         }
         if (!fileData) return {{}, fmt::format("Missing {}.gdlvl or {}.gdlvl", id, title)};
@@ -347,17 +345,8 @@ class $modify(GDPSLevelTools, LevelTools) {
         return LevelTools::getAudioFileName(id);
     }
 
-#ifndef GEODE_IS_IOS
-    $override static GJGameLevel* getLevel(int id, bool noString) {
-        if (!gdpsInfo(id).title) return LevelTools::getLevel(id, noString);
-        auto level = GJGameLevel::create();
-        if (level) gdpsConfigureLevel(level, id, noString);
-        return level;
-    }
-#endif
 };
 
-#ifdef GEODE_IS_IOS
 class $modify(GDPSMainLevelManager, GameLevelManager) {
     $override GJGameLevel* getMainLevel(int id, bool noString) {
         if (!gdpsInfo(id).title) return GameLevelManager::getMainLevel(id, noString);
@@ -372,7 +361,7 @@ class $modify(GDPSMainLevelManager, GameLevelManager) {
         return level;
     }
 };
-#else
+#ifndef GEODE_IS_IOS
 class $modify(GDPSCoinKeys, GameStatsManager) {
     $override bool isSecretCoinValid(std::string key) {
         if (key.starts_with("unique_")) {
@@ -445,13 +434,10 @@ class $modify(GDPSLevelSelectLayer, LevelSelectLayer) {
         m_scrollLayer->updatePages();
         m_scrollLayer->moveToPage(currentPage);
         m_scrollLayer->repositionPagesLooped();
-#ifdef GEODE_IS_IOS
         gdpsApplyColor(gdpsPageColor(currentPage));
-#endif
         return true;
     }
 
-#ifdef GEODE_IS_IOS
     void gdpsApplyColor(ccColor3B color) {
         if (m_backgroundSprite) m_backgroundSprite->setColor(color);
         if (m_groundLayer && m_groundLayer->m_ground1Sprite) {
@@ -480,9 +466,4 @@ class $modify(GDPSLevelSelectLayer, LevelSelectLayer) {
         };
         gdpsApplyColor(ccc3(blend(a.r, b.r), blend(a.g, b.g), blend(a.b, b.b)));
     }
-#else
-    ccColor3B colorForPage(int pageID) {
-        return gdpsPageColor(pageID);
-    }
-#endif
 };
