@@ -1,4 +1,4 @@
-#include <Geode/Geode.hpp> 
+#include <Geode/Geode.hpp>
 #include <Geode/modify/CCHttpClient.hpp>
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/GameLevelManager.hpp>
