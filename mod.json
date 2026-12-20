@@ -1,18 +1,27 @@
 {
-	"geode": "6.1.0",
-	"gd": {
-		"win": "2.2091",
-		"android": "2.2091",
-		"mac": "2.2091",
-		"ios": "2.2091"
-	},
-	"id": "theizquierdogd.template.gdps",
-	"name": "Template GDPS",
-	"version": "v1.0.0",
-	"developer": "TheIzquierdoGD",
-	"description": "Mi primer mod de Geode para un GDPS.",
+    "geode": "6.1.0",
+    "gd": {
+        "win": "2.2091",
+        "android": "2.2091",
+        "mac": "2.2091",
+        "ios": "2.2091"
+    },
+    "id": "theizquierdogd.template.gdps",
+    "name": "Template GDPS",
+    "version": "v1.0.0",
+    "developer": "TheIzquierdoGD",
+    "description": "Mi primer mod de Geode para un GDPS.",
     "early-load": true,
-	"dependencies": {
-		"geode.node-ids": ">=v1.23.3"
-	}
+    "dependencies": {
+        "geode.node-ids": ">=v1.25.1"
+    },
+    "resources": {
+        "files": [
+            "resources/levels/*.gdlvl",
+            "resources/songs/*.ogg"
+        ],
+        "folders": [
+            "resources/sfx"
+        ]
+    }
 }
