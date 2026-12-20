@@ -7,7 +7,7 @@ void GDPSSaveManager::setup() {
         return GManager::setup();
     }
 
-    asp::fs::Path dir = geode::dirs::getSaveDir() / "GDPS";
+    asp::fs::Path dir = geode::dirs::getSaveDir() / "TGDPS";
     if (!dir.exists()) {
         auto result = asp::fs::createDirAll(dir);
         if (!result) {
@@ -20,6 +20,6 @@ void GDPSSaveManager::setup() {
     }
 
     m_fields->m_originalFileName = m_fileName;
-    m_fileName = fmt::format("GDPS/{}", m_fields->m_originalFileName);
+    m_fileName = fmt::format("TGDPS/{}", m_fields->m_originalFileName);
     GManager::setup();
 }
