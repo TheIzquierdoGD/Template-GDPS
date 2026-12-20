@@ -28,7 +28,7 @@
 using namespace geode::prelude;
 
 namespace {
-    constexpr std::array GDPSLevels = {1, 2, 3, 601, 602, 603, 604, 605, 606};
+    constexpr std::array GDPSLevels = {601, 602, 603, 604, 605, 606};
 
     struct GDPSLevelInfo {
         char const* title;
