@@ -28,7 +28,7 @@
 using namespace geode::prelude;
 
 namespace {
-    constexpr std::array GDPSLevels = {601, 602, 603, 604, 605};
+    constexpr std::array GDPSLevels = {1, 2, 3, 601, 602, 603, 604, 605, 606};
 
     struct GDPSLevelInfo {
         char const* title;
@@ -45,7 +45,7 @@ namespace {
         switch (levelID) {
             case 601:
                 return {
-                    .title = "Faded",
+                    .title = "Test 1",
                     .stars = 2,
                     .difficulty = GJDifficulty::Easy,
                     .demon = 0,
@@ -56,7 +56,7 @@ namespace {
                 };
             case 602:
                 return {
-                    .title = "Nevada",
+                    .title = "Test 2",
                     .stars = 3,
                     .difficulty = GJDifficulty::Normal,
                     .demon = 0,
@@ -67,7 +67,7 @@ namespace {
                 };
             case 603:
                 return {
-                    .title = "Sky High",
+                    .title = "Test 3",
                     .stars = 5,
                     .difficulty = GJDifficulty::Hard,
                     .demon = 0,
@@ -78,7 +78,7 @@ namespace {
                 };
             case 604:
                 return {
-                    .title = "Link",
+                    .title = "Test 4",
                     .stars = 7,
                     .difficulty = GJDifficulty::Harder,
                     .demon = 0,
@@ -89,13 +89,24 @@ namespace {
                 };
             case 605:
                 return {
-                    .title = "Test 1",
+                    .title = "Test 5",
                     .stars = 8,
                     .difficulty = GJDifficulty::Insane,
                     .demon = 3,
                     .coins = 3,
                     .levelLength = 3,
                     .requiredCoins = 0,
+                    .color = 11
+                };
+            case 606:
+                return {
+                    .title = "Test 6",
+                    .stars = 10,
+                    .difficulty = GJDifficulty::Demon,
+                    .demon = 3,
+                    .coins = 3,
+                    .levelLength = 3,
+                    .requiredCoins = 12,
                     .color = 11
                 };
             default:
