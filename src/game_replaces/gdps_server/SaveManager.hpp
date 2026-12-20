@@ -7,7 +7,7 @@
 
 using namespace geode::prelude;
 
-class $modify(GDPSSaveManager, GManager) {
+class $modify(GSGManager, GManager) {
     struct Fields {
         std::string m_originalFileName = "";
     };

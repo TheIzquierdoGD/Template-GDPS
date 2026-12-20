@@ -8,8 +8,8 @@
 using namespace geode::prelude;
 
 namespace {
-    std::string gdpsMusicDirectory() {
-        asp::fs::Path path = geode::dirs::getSaveDir() / "GDPS";
+    std::string GDPSMusicDirectory() {
+        asp::fs::Path path = geode::dirs::getSaveDir() / "TemplateGDPS";
 
         if (!path.exists()) {
             auto result = asp::fs::createDirAll(path);
@@ -28,10 +28,10 @@ namespace {
 
 class $modify(GDPSMDL, MusicDownloadManager) {
     std::string pathForSFXFolder(int id) {
-        return gdpsMusicDirectory();
+        return GDPSMusicDirectory();
     }
 
     std::string pathForSongFolder(int id) {
-        return gdpsMusicDirectory();
+        return GDPSMusicDirectory();
     }
 };
