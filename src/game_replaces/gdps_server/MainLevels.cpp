@@ -8,7 +8,7 @@
 #include <Geode/binding/GameManager.hpp>
 #include <Geode/binding/GJGameLevel.hpp>
 #include <Geode/binding/BoomScrollLayer.hpp>
-#include <Geode/binding/FLAlertLayer.hpp>
+#include <Geode/ui/Notification.hpp>
 #include <Geode/cocos/support/zip_support/ZipUtils.h>
 #include <Geode/utils/file.hpp>
 #include <Geode/modify/GameLevelManager.hpp>
@@ -321,12 +321,14 @@ namespace {
     }
 
     int gdpsPageIndex(int page) {
-        constexpr int count = static_cast<int>(GDPSLevels.size());
+        constexpr int count = static_cast<int>(GDPSLevels.size()) + 1;
         return (page % count + count) % count;
     }
 
     ccColor3B gdpsPageColor(int page) {
-        return GameManager::sharedState()->colorForIdx(gdpsInfo(GDPSLevels[gdpsPageIndex(page)]).color);
+        auto index = gdpsPageIndex(page);
+        if (index == static_cast<int>(GDPSLevels.size())) return ccc3(0, 0, 0);
+        return GameManager::sharedState()->colorForIdx(gdpsInfo(GDPSLevels[index]).color);
     }
 }
 
@@ -391,10 +393,12 @@ class $modify(GDPSLevelPage, LevelPage) {
     $override void onPlay(CCObject* sender) {
         if (m_level && m_level->m_levelType == GJLevelType::Main) {
             int id = m_level->m_levelID.value();
+            if (id == -1) return;
             if (gdpsInfo(id).title) {
                 auto const& data = gdpsData(id);
                 if (!data.error.empty()) {
-                    FLAlertLayer::create("GDPS", data.error, "OK")->show();
+                    auto message = data.error.starts_with("Missing ") ? "Level not found" : "Invalid level";
+                    Notification::create(message, NotificationIcon::Error, 1.5f)->show();
                     return;
                 }
                 m_level->m_coins = data.coins;
@@ -420,18 +424,25 @@ class $modify(GDPSMainCarousel, LevelSelectLayer) {
             if (!levels[i]) return true;
         }
 
+        auto comingSoon = GJGameLevel::create();
+        if (!comingSoon) return true;
+        comingSoon->m_levelID = -1;
+        comingSoon->m_levelType = GJLevelType::Main;
+        comingSoon->m_levelName = "Coming Soon!";
         int currentPage = gdpsPageIndex(m_scrollLayer->m_page);
         m_scrollLayer->m_dynamicObjects->removeAllObjects();
         for (auto level : levels) {
             m_scrollLayer->m_dynamicObjects->addObject(level);
         }
 
+        m_scrollLayer->m_dynamicObjects->addObject(comingSoon);
+
         for (auto dot : CCArrayExt<CCSprite*>(m_scrollLayer->m_dots)) {
             dot->removeFromParent();
         }
         m_scrollLayer->m_dots->removeAllObjects();
 
-        int levelCount = static_cast<int>(levels.size());
+        int levelCount = static_cast<int>(levels.size()) + 1;
         auto batchNode = CCSpriteBatchNode::create("smallDot.png", levelCount);
         m_scrollLayer->addChild(batchNode, 5);
         for (int i = 0; i < levelCount; ++i) {
@@ -462,7 +473,7 @@ class $modify(GDPSMainCarousel, LevelSelectLayer) {
     void scrollLayerMoved(CCPoint position) override {
         LevelSelectLayer::scrollLayerMoved(position);
         if (!m_scrollLayer || !m_scrollLayer->m_dynamicObjects ||
-            m_scrollLayer->m_dynamicObjects->count() != GDPSLevels.size()) return;
+            m_scrollLayer->m_dynamicObjects->count() != GDPSLevels.size() + 1) return;
 
         float width = m_scrollLayer->getContentSize().width - m_scrollLayer->m_pageOffset;
         if (width <= 0.f) return;
@@ -470,6 +481,8 @@ class $modify(GDPSMainCarousel, LevelSelectLayer) {
         if (!std::isfinite(page)) return;
         int left = static_cast<int>(std::floor(page));
         float t = page - static_cast<float>(left);
+        t = std::clamp((t - 0.15f) / 0.70f, 0.f, 1.f);
+        t = t * t * (3.f - 2.f * t);
         auto a = gdpsPageColor(left);
         auto b = gdpsPageColor(left + 1);
         auto blend = [t](unsigned char from, unsigned char to) {
