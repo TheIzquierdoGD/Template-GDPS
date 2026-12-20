@@ -1,165 +1,469 @@
 #include <Geode/Geode.hpp>
+#include <Geode/ObjectIDs.hpp>
 #include <Geode/modify/LevelTools.hpp>
+#include <Geode/modify/LocalLevelManager.hpp>
 #include <Geode/modify/LevelSelectLayer.hpp>
+#include <Geode/modify/LevelPage.hpp>
 #include <Geode/binding/GameLevelManager.hpp>
-#include <Geode/binding/LocalLevelManager.hpp>
 #include <Geode/binding/GameManager.hpp>
+#include <Geode/binding/GJGameLevel.hpp>
+#include <Geode/binding/BoomScrollLayer.hpp>
+#include <Geode/binding/FLAlertLayer.hpp>
+#include <Geode/cocos/support/zip_support/ZipUtils.h>
+#include <Geode/utils/file.hpp>
+#include <Geode/modify/GameLevelManager.hpp>
+#include <Geode/binding/GJGroundLayer.hpp>
+#ifndef GEODE_IS_IOS
+#include <Geode/modify/GameStatsManager.hpp>
+#endif
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <mutex>
 #include <string>
-#include <vector>
+#include <string_view>
+#include <utility>
 
 using namespace geode::prelude;
 
-class $modify(GDPSLevelTools, LevelTools) {
-    static bool verifyLevelIntegrity(std::string verifyString, int levelID) {
+namespace {
+    constexpr std::array GDPSLevels = {601, 602, 603, 604, 605};
+
+    struct GDPSLevelInfo {
+        char const* title;
+        int stars;
+        GJDifficulty difficulty;
+        int demon;
+        int coins;
+        int levelLength;
+        int requiredCoins;
+        int color;
+    };
+
+    constexpr GDPSLevelInfo gdpsInfo(int levelID) {
+        switch (levelID) {
+            case 601:
+                return {
+                    .title = "Faded",
+                    .stars = 2,
+                    .difficulty = GJDifficulty::Easy,
+                    .demon = 0,
+                    .coins = 3,
+                    .levelLength = 3,
+                    .requiredCoins = 0,
+                    .color = 5
+                };
+            case 602:
+                return {
+                    .title = "Nevada",
+                    .stars = 3,
+                    .difficulty = GJDifficulty::Normal,
+                    .demon = 0,
+                    .coins = 3,
+                    .levelLength = 3,
+                    .requiredCoins = 0,
+                    .color = 7
+                };
+            case 603:
+                return {
+                    .title = "Sky High",
+                    .stars = 5,
+                    .difficulty = GJDifficulty::Hard,
+                    .demon = 0,
+                    .coins = 3,
+                    .levelLength = 3,
+                    .requiredCoins = 0,
+                    .color = 8
+                };
+            case 604:
+                return {
+                    .title = "Link",
+                    .stars = 7,
+                    .difficulty = GJDifficulty::Harder,
+                    .demon = 0,
+                    .coins = 3,
+                    .levelLength = 3,
+                    .requiredCoins = 0,
+                    .color = 10
+                };
+            case 605:
+                return {
+                    .title = "Test 1",
+                    .stars = 8,
+                    .difficulty = GJDifficulty::Insane,
+                    .demon = 3,
+                    .coins = 3,
+                    .levelLength = 3,
+                    .requiredCoins = 0,
+                    .color = 11
+                };
+            default:
+                return {};
+        }
+    }
+
+    static_assert([] {
+        for (int id : GDPSLevels) {
+            auto info = gdpsInfo(id);
+            if (!info.title || !*info.title || info.coins < 0 || info.coins > 3 ||
+                std::count(GDPSLevels.begin(), GDPSLevels.end(), id) != 1) return false;
+        }
+        return !GDPSLevels.empty();
+    }());
+
+    std::string_view gdpsTrim(std::string_view s) {
+        if (s.starts_with("\xEF\xBB\xBF")) s.remove_prefix(3);
+        auto first = s.find_first_not_of(" \r\n\t");
+        if (first == s.npos) return {};
+        return s.substr(first, s.find_last_not_of(" \r\n\t") - first + 1);
+    }
+
+    std::string_view gdpsInnerString(std::string_view xml) {
+        for (std::string_view key : {"<k>k4</k>", "<key>k4</key>"}) {
+            auto pos = xml.find(key);
+            if (pos == xml.npos) continue;
+            auto tail = gdpsTrim(xml.substr(pos + key.size()));
+            for (std::string_view tag : {"<s>", "<string>"}) {
+                if (!tail.starts_with(tag)) continue;
+                tail.remove_prefix(tag.size());
+                auto end = tail.find(tag == "<s>" ? "</s>" : "</string>");
+                if (end != tail.npos) return gdpsTrim(tail.substr(0, end));
+            }
+        }
+        return {};
+    }
+
+    std::string gdpsDecode(std::string data) {
+        for (int step = 0; step < 4; ++step) {
+            auto s = gdpsTrim(data);
+            if (s.empty() || s.find('\0') != s.npos) return {};
+            if (s.starts_with("k") && s.find(',') < s.find(';') && s.find(';') != s.npos) {
+                return std::string(s);
+            }
+            if (s.starts_with("<")) {
+                data = std::string(gdpsInnerString(s));
+                continue;
+            }
+            if (!s.starts_with("H4sI") && !s.starts_with("eJ") &&
+                !s.starts_with("eN") && !s.starts_with("eA") && !s.starts_with("eF")) return {};
+            std::string encoded(s);
+            std::erase_if(encoded, [](char c) {
+                return c == '\n' || c == '\r' || c == ' ' || c == '\t';
+            });
+            std::replace(encoded.begin(), encoded.end(), '+', '-');
+            std::replace(encoded.begin(), encoded.end(), '/', '_');
+            if (encoded.size() % 4 == 1) return {};
+            while (encoded.size() % 4) encoded += '=';
+            data = cocos2d::ZipUtils::decompressString(encoded, false, 0);
+        }
+        return {};
+    }
+
+    bool gdpsNextPair(std::string_view& input, std::string_view& key, std::string_view& value) {
+        auto comma = input.find(',');
+        if (comma == input.npos) return false;
+        key = input.substr(0, comma);
+        input.remove_prefix(comma + 1);
+        auto end = input.find(',');
+        value = input.substr(0, end);
+        input.remove_prefix(end == input.npos ? input.size() : end + 1);
         return true;
     }
 
-    $override static std::string getAudioTitle(int levelID) {
-        switch (levelID) {
-            case 601: return "Test 1";
-            case 602: return "Test 2";
-            case 603: return "Test 3";
-            case 604: return "Test 4";
-            case 605: return "Test 5";
-			case 606: return "Test 5";
-            default: return LevelTools::getAudioTitle(levelID);
+    int gdpsGoldCoins(std::string& raw) {
+        struct Coin {
+            std::size_t start;
+            std::size_t length;
+            int slot;
+            bool gold;
+        };
+        std::array<Coin, 3> coins{};
+        std::array<bool, 4> used{};
+        auto const userID = std::to_string(ObjectID::UserCoin);
+        auto const goldID = std::to_string(ObjectID::GoldCoin);
+        std::string_view data(raw);
+        auto header = data.find(';');
+        if (header == data.npos) return -1;
+        int count = 0;
+        bool hasObjects = false;
+        for (auto begin = header + 1; begin < data.size();) {
+            auto end = data.find(';', begin);
+            if (end == data.npos) end = data.size();
+            auto object = data.substr(begin, end - begin);
+            std::string_view key, value, id;
+            int slot = 0;
+            while (gdpsNextPair(object, key, value)) {
+                if (key == "1") {
+                    id = value;
+                    if (id != userID && id != goldID) break;
+                }
+                if (key == "12" && value.size() == 1 && value[0] >= '1' && value[0] <= '3')
+                    slot = value[0] - '0';
+            }
+            if (!id.empty()) hasObjects = true;
+            if (id == userID || id == goldID) {
+                if (count == 3) return -2;
+                coins[count++] = {begin, end - begin, slot, id == goldID};
+            }
+            begin = end + 1;
         }
+        if (!hasObjects) return -1;
+
+        for (bool gold : {true, false}) {
+            for (int i = 0; i < count; ++i) {
+                auto& coin = coins[i];
+                if (coin.gold != gold) continue;
+                if (coin.slot && !used[coin.slot]) used[coin.slot] = true;
+                else coin.slot = 0;
+            }
+        }
+        for (int i = 0; i < count; ++i) {
+            if (coins[i].slot) continue;
+            for (int slot = 1; slot <= 3; ++slot) {
+                if (used[slot]) continue;
+                used[slot] = true;
+                coins[i].slot = slot;
+                break;
+            }
+        }
+        for (int i = count - 1; i >= 0; --i) {
+            auto const& coin = coins[i];
+            auto object = std::string_view(raw).substr(coin.start, coin.length);
+            std::string_view key, value;
+            std::string result = "1," + goldID;
+            while (gdpsNextPair(object, key, value)) {
+                if (key == "1" || key == "12") continue;
+                result += ',';
+                result += key;
+                result += ',';
+                result += value;
+            }
+            result += ",12," + std::to_string(coin.slot);
+            raw.replace(coin.start, coin.length, result);
+        }
+        return count;
     }
 
-    $override static std::string getAudioFileName(int levelID) {
-        switch (levelID) {
-            case 601: return "Test 1.ogg"_spr;
-            case 602: return "Test 2.ogg"_spr;
-            case 603: return "Test 3.ogg"_spr;
-            case 604: return "Test 4.ogg"_spr;
-            case 605: return "Test 5.ogg"_spr;
-            case 606: return "Test 6.ogg"_spr;
-            default: return LevelTools::getAudioFileName(levelID);
+    struct GDPSData {
+        std::string encoded;
+        std::string error;
+        int coins = 0;
+    };
+
+    GDPSData gdpsLoad(int id) {
+        auto info = gdpsInfo(id);
+        auto dir = Mod::get()->getResourcesDir();
+        auto number = std::to_string(id);
+        auto title = std::string(info.title);
+        auto name = number + ".gdlvl";
+        auto fileData = file::readString(dir / name);
+        if (!fileData) {
+            name = title + ".gdlvl";
+            fileData = file::readString(dir / name);
         }
+        if (!fileData) return {{}, fmt::format("Missing {}.gdlvl or {}.gdlvl", id, title)};
+        auto raw = gdpsDecode(std::move(fileData).unwrap());
+        auto count = gdpsGoldCoins(raw);
+        if (count == -2) return {{}, name + " contains more than 3 coins."};
+        if (count < 0) return {{}, name + " contains invalid or empty level data."};
+        if (count != info.coins) {
+            log::warn("GDPS: {} contains {} coins, expected {}. Using the file count.", name, count, info.coins);
+        }
+        auto encoded = cocos2d::ZipUtils::compressString(raw, false, 6, 0);
+        if (encoded.empty()) return {{}, "Unable to encode " + name};
+        log::info("GDPS: loaded {} for level {} with {} secret coins", name, id, count);
+        return {std::move(encoded), {}, count};
     }
 
-    $override static GJGameLevel* getLevel(int levelID, bool loaded) {
-        if (levelID < 601 || levelID > 605) {
-            return LevelTools::getLevel(levelID, loaded);
-        }
+    GDPSData const& gdpsData(int id) {
+        static std::array<GDPSData, GDPSLevels.size()> cache{};
+        static std::array<std::once_flag, GDPSLevels.size()> flags{};
+        static GDPSData const unknown{{}, "Unregistered level"};
+        auto pos = std::find(GDPSLevels.begin(), GDPSLevels.end(), id);
+        if (pos == GDPSLevels.end()) return unknown;
+        auto i = static_cast<std::size_t>(pos - GDPSLevels.begin());
+        std::call_once(flags[i], [i, id] {
+            cache[i] = gdpsLoad(id);
+            if (!cache[i].error.empty()) log::error("GDPS: {}", cache[i].error);
+        });
+        return cache[i];
+    }
 
-        GJGameLevel* level = GJGameLevel::create();
-
-        switch (levelID) {
-            case 601:
-                level->m_levelName = getAudioTitle(601);
-                level->m_audioTrack = 601;
-                level->m_stars = 2;
-                level->m_difficulty = GJDifficulty::Easy;
-                level->m_coins = 3;
-                level->m_levelLength = 3;
-                level->m_requiredCoins = 0;
-                break;
-            case 602:
-                level->m_levelName = getAudioTitle(602);
-                level->m_audioTrack = 602;
-                level->m_stars = 3;
-                level->m_difficulty = GJDifficulty::Normal;
-                level->m_coins = 3;
-                level->m_levelLength = 3;
-                level->m_requiredCoins = 0;
-                break;
-            case 603:
-                level->m_levelName = getAudioTitle(603);
-                level->m_audioTrack = 603;
-                level->m_stars = 5;
-                level->m_difficulty = GJDifficulty::Hard;
-                level->m_coins = 3;
-                level->m_levelLength = 3;
-                level->m_requiredCoins = 0;
-                break;
-            case 604:
-                level->m_levelName = getAudioTitle(604);
-                level->m_audioTrack = 604;
-                level->m_stars = 7;
-                level->m_difficulty = GJDifficulty::Harder;
-                level->m_coins = 3;
-                level->m_levelLength = 3;
-                level->m_requiredCoins = 0;
-                break;
-            case 605:
-                level->m_levelName = getAudioTitle(605);
-                level->m_audioTrack = 605;
-                level->m_stars = 8;
-                level->m_difficulty = GJDifficulty::Insane;
-                level->m_demon = 3;
-                level->m_coins = 3;
-                level->m_levelLength = 3;
-                level->m_requiredCoins = 0;
-                break;
-            case 606:
-                level->m_levelName = getAudioTitle(606);
-                level->m_audioTrack = 606;
-                level->m_stars = 10;
-                level->m_difficulty = GJDifficulty::Demon;
-                level->m_demon = 3;
-                level->m_coins = 3;
-                level->m_levelLength = 3;
-                level->m_requiredCoins = 15;
-                break;
-        }
-
-        if (!loaded) {
-            level->m_levelString = LocalLevelManager::sharedState()->getMainLevelString(levelID);
-        }
-
-        level->m_levelID = levelID;
+    void gdpsConfigureLevel(GJGameLevel* level, int id, bool noString) {
+        auto info = gdpsInfo(id);
+        level->m_levelID = id;
         level->m_levelType = GJLevelType::Main;
-        return level;
+        level->m_levelName = info.title;
+        level->m_audioTrack = id;
+        level->m_stars = info.stars;
+        level->m_difficulty = info.difficulty;
+        level->m_demon = info.demon;
+        level->m_coins = info.coins;
+        level->m_levelLength = info.levelLength;
+        level->m_requiredCoins = info.requiredCoins;
+        if (!noString) {
+            auto const& data = gdpsData(id);
+            level->m_levelString = data.encoded;
+            if (data.error.empty()) level->m_coins = data.coins;
+        }
+    }
+
+    int gdpsPageIndex(int page) {
+        constexpr int count = static_cast<int>(GDPSLevels.size());
+        return (page % count + count) % count;
+    }
+
+    ccColor3B gdpsPageColor(int page) {
+        return GameManager::sharedState()->colorForIdx(gdpsInfo(GDPSLevels[gdpsPageIndex(page)]).color);
+    }
+}
+
+class $modify(GDPSLocalLevels, LocalLevelManager) {
+    $override std::string getMainLevelString(int id) {
+        if (gdpsInfo(id).title) return gdpsData(id).encoded;
+        return LocalLevelManager::getMainLevelString(id);
     }
 };
 
-class $modify(GDPSLevelSelectLayer, LevelSelectLayer) {
-    bool init(int pageID) {
-        if (!LevelSelectLayer::init(pageID)) {
-            return false;
+class $modify(GDPSMainAudio, LevelTools) {
+    $override static bool verifyLevelIntegrity(std::string data, int id) {
+        if (!gdpsInfo(id).title) return LevelTools::verifyLevelIntegrity(std::move(data), id);
+        auto const& saved = gdpsData(id);
+        return !data.empty() && !saved.encoded.empty() &&
+            data == cocos2d::ZipUtils::decompressString(saved.encoded, false, 0);
+    }
+
+    $override static std::string getAudioTitle(int id) {
+        if (auto title = gdpsInfo(id).title) return title;
+        return LevelTools::getAudioTitle(id);
+    }
+
+    $override static std::string getAudioFileName(int id) {
+        if (auto title = gdpsInfo(id).title)
+            return Mod::get()->expandSpriteName(std::string(title) + ".ogg");
+        return LevelTools::getAudioFileName(id);
+    }
+
+};
+
+class $modify(GDPSMainLevelManager, GameLevelManager) {
+    $override GJGameLevel* getMainLevel(int id, bool noString) {
+        if (!gdpsInfo(id).title) return GameLevelManager::getMainLevel(id, noString);
+        auto key = std::to_string(id);
+        auto level = m_mainLevels ? typeinfo_cast<GJGameLevel*>(m_mainLevels->objectForKey(key)) : nullptr;
+        if (!level) {
+            level = GJGameLevel::create();
+            if (!level) return nullptr;
+            if (m_mainLevels) m_mainLevels->setObject(level, key);
         }
-
-        int currentPage = m_scrollLayer->m_page;
-        m_scrollLayer->m_dynamicObjects->removeAllObjects();
-
-        const std::vector<int> levels = { 601, 602, 603, 604, 605, 606 };
-        for (int id : levels) {
-            auto level = GameLevelManager::get()->getMainLevel(id, true);
-            if (level) {
-                m_scrollLayer->m_dynamicObjects->addObject(level);
+        gdpsConfigureLevel(level, id, noString);
+        return level;
+    }
+};
+#ifndef GEODE_IS_IOS
+class $modify(GDPSCoinKeys, GameStatsManager) {
+    $override bool isSecretCoinValid(std::string key) {
+        if (key.starts_with("unique_")) {
+            for (int id : GDPSLevels) {
+                auto prefix = "unique_" + std::to_string(id) + "_";
+                if (key.size() == prefix.size() + 1 && key.starts_with(prefix) &&
+                    key.back() >= '1' && key.back() <= '3') return true;
             }
         }
+        return GameStatsManager::isSecretCoinValid(std::move(key));
+    }
+};
+#endif
 
-        auto dotsArray = CCArrayExt<CCSprite*>(m_scrollLayer->m_dots);
-        for (auto dot : dotsArray) {
+class $modify(GDPSLevelPage, LevelPage) {
+    $override void onPlay(CCObject* sender) {
+        if (m_level && m_level->m_levelType == GJLevelType::Main) {
+            int id = m_level->m_levelID.value();
+            if (gdpsInfo(id).title) {
+                auto const& data = gdpsData(id);
+                if (!data.error.empty()) {
+                    FLAlertLayer::create("GDPS", data.error, "OK")->show();
+                    return;
+                }
+                m_level->m_coins = data.coins;
+                m_level->m_levelString = data.encoded;
+            }
+        }
+        LevelPage::onPlay(sender);
+    }
+};
+
+class $modify(GDPSMainCarousel, LevelSelectLayer) {
+    bool init(int pageID) {
+        if (!LevelSelectLayer::init(pageID)) return false;
+        if (!m_scrollLayer || !m_scrollLayer->m_dynamicObjects || !m_scrollLayer->m_dots) {
+            return true;
+        }
+
+        auto manager = GameLevelManager::get();
+        if (!manager) return true;
+        std::array<GJGameLevel*, GDPSLevels.size()> levels{};
+        for (std::size_t i = 0; i < levels.size(); ++i) {
+            levels[i] = manager->getMainLevel(GDPSLevels[i], true);
+            if (!levels[i]) return true;
+        }
+
+        int currentPage = gdpsPageIndex(m_scrollLayer->m_page);
+        m_scrollLayer->m_dynamicObjects->removeAllObjects();
+        for (auto level : levels) {
+            m_scrollLayer->m_dynamicObjects->addObject(level);
+        }
+
+        for (auto dot : CCArrayExt<CCSprite*>(m_scrollLayer->m_dots)) {
             dot->removeFromParent();
         }
         m_scrollLayer->m_dots->removeAllObjects();
 
-        int levelCount = m_scrollLayer->m_dynamicObjects->count();
+        int levelCount = static_cast<int>(levels.size());
         auto batchNode = CCSpriteBatchNode::create("smallDot.png", levelCount);
         m_scrollLayer->addChild(batchNode, 5);
-
-        for (int i = 0; i < levelCount; i++) {
+        for (int i = 0; i < levelCount; ++i) {
             auto dot = CCSprite::create("smallDot.png");
             batchNode->addChild(dot);
             m_scrollLayer->m_dots->addObject(dot);
         }
 
+        m_scrollLayer->m_page = currentPage;
         m_scrollLayer->updateDots(0.f);
         m_scrollLayer->updatePages();
-        m_scrollLayer->m_page = currentPage;
         m_scrollLayer->moveToPage(currentPage);
         m_scrollLayer->repositionPagesLooped();
+        gdpsApplyColor(gdpsPageColor(currentPage));
         return true;
     }
 
-    ccColor3B colorForPage(int pageID) {
-        auto GM = GameManager::sharedState();
-        const int colors[5] = { 5, 7, 8, 10, 11 };
-        const int index = (pageID % 5 + 5) % 5;
-        return GM->colorForIdx(colors[index]);
+    void gdpsApplyColor(ccColor3B color) {
+        if (m_backgroundSprite) m_backgroundSprite->setColor(color);
+        if (m_groundLayer && m_groundLayer->m_ground1Sprite) {
+            m_groundLayer->updateGround01Color(color);
+        }
+        if (m_groundLayer && m_groundLayer->m_ground2Sprite) {
+            m_groundLayer->updateGround02Color(color);
+        }
+    }
+
+    void scrollLayerMoved(CCPoint position) override {
+        LevelSelectLayer::scrollLayerMoved(position);
+        if (!m_scrollLayer || !m_scrollLayer->m_dynamicObjects ||
+            m_scrollLayer->m_dynamicObjects->count() != GDPSLevels.size()) return;
+
+        float width = m_scrollLayer->getContentSize().width - m_scrollLayer->m_pageOffset;
+        if (width <= 0.f) return;
+        float page = -position.x / width;
+        if (!std::isfinite(page)) return;
+        int left = static_cast<int>(std::floor(page));
+        float t = page - static_cast<float>(left);
+        auto a = gdpsPageColor(left);
+        auto b = gdpsPageColor(left + 1);
+        auto blend = [t](unsigned char from, unsigned char to) {
+            return static_cast<unsigned char>(from + (to - from) * t + 0.5f);
+        };
+        gdpsApplyColor(ccc3(blend(a.r, b.r), blend(a.g, b.g), blend(a.b, b.b)));
     }
 };
