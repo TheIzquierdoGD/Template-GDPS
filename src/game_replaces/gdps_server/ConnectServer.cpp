@@ -16,8 +16,8 @@ using namespace cocos2d::extension;
 
 namespace {
     constexpr bool kTokenSystemExperimental = false;
-    constexpr std::string_view kBase = "https://example.org";
-    constexpr auto kTokenURL = "https://example.org/gdps_token.php";
+    constexpr std::string_view kBase = "https://template.ps.fhgdps.com";
+    constexpr auto kTokenURL = "https://template.ps.fhgdps.com/gdps_token.php";
     constexpr auto kBootstrapKey = "yourcustomcode";
     using Clock = std::chrono::steady_clock;
     using namespace std::chrono_literals;
