@@ -2,7 +2,7 @@
 #include <Geode/Geode.hpp>
 #include <asp/fs/fs.hpp>
 #if defined(GEODE_IS_WINDOWS)
-#include <Geode/modify/CCFileUtilsWin32.hpp>
+#include <Windows.h>
 #elif defined(GEODE_IS_IOS)
 #include <Geode/modify/CCFileUtilsIOS.hpp>
 #elif defined(GEODE_IS_MACOS)
@@ -36,18 +36,42 @@ namespace gdps {
     }
 }
 
+#if defined(GEODE_IS_WINDOWS)
+namespace {
+    std::string gdpsWritablePath(CCFileUtils*) {
+        return gdps::saveRoot();
+    }
+
+    void installSaveHook(char const* name) {
+        auto module = GetModuleHandleW(L"libcocos2d.dll");
+        auto symbol = std::string("?") + name +
+            "@CCFileUtilsWin32@cocos2d@@UEAA?AV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@XZ";
+        auto address = module ? GetProcAddress(module, symbol.c_str()) : nullptr;
+        if (!address) {
+            log::error("GDPS: missing libcocos2d export {}", name);
+            return;
+        }
+        auto result = Mod::get()->hook(
+            reinterpret_cast<void*>(address), &gdpsWritablePath,
+            std::string("CCFileUtilsWin32::") + name, tulip::hook::TulipConvention::Thiscall
+        );
+        if (!result) log::error("GDPS: failed to register {} ({})", name, result.unwrapErr());
+        else log::info("GDPS: registered {}", name);
+    }
+}
+#endif
+
 $on_mod(Loaded) {
     auto const& root = gdps::saveRoot();
     gdps::newsRoot();
     log::info("GDPS: save path {}", root);
+#if defined(GEODE_IS_WINDOWS)
+    installSaveHook("getWritablePath");
+    installSaveHook("getWritablePath2");
+#endif
 }
 
-#if defined(GEODE_IS_WINDOWS)
-class $modify(GDPSWindowsFiles, CCFileUtilsWin32) {
-    std::string getWritablePath() override { return gdps::saveRoot(); }
-    std::string getWritablePath2() override { return gdps::saveRoot(); }
-};
-#else
+#if !defined(GEODE_IS_WINDOWS)
 #include <Geode/modify/CCFileUtils.hpp>
 class $modify(GDPSSecondaryFiles, CCFileUtils) {
     std::string getWritablePath2() override { return gdps::saveRoot(); }
