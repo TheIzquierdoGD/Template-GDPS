@@ -15,10 +15,10 @@ using namespace geode::prelude;
 using namespace cocos2d::extension;
 
 namespace {
-    constexpr bool kTokenSystemExperimental = false;
+    constexpr bool kTokenSystemExperimental = true;
     constexpr std::string_view kBase = "https://template.ps.fhgdps.com";
     constexpr auto kTokenURL = "https://template.ps.fhgdps.com/gdps_token.php";
-    constexpr auto kBootstrapKey = "yourcustomcode";
+    constexpr auto kBootstrapKey = "a7f39c82e1b604d95f2a8c73b0e619d4c8f527a1e93b064df1c85a729e4d306b";|
     using Clock = std::chrono::steady_clock;
     using namespace std::chrono_literals;
 
