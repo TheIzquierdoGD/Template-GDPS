@@ -53,7 +53,7 @@ namespace {
                     .coins = 3,
                     .levelLength = 3,
                     .requiredCoins = 0,
-                    .color = {0, 125, 255}
+                    .color = {0, 94, 214}
                 };
             case 602:
                 return {
@@ -64,7 +64,7 @@ namespace {
                     .coins = 3,
                     .levelLength = 3,
                     .requiredCoins = 0,
-                    .color = {125, 0, 255}
+                    .color = {100, 0, 200}
                 };
             case 603:
                 return {
@@ -75,7 +75,7 @@ namespace {
                     .coins = 3,
                     .levelLength = 3,
                     .requiredCoins = 0,
-                    .color = {255, 0, 255}
+                    .color = {200, 0, 200}
                 };
             case 604:
                 return {
@@ -86,7 +86,7 @@ namespace {
                     .coins = 3,
                     .levelLength = 3,
                     .requiredCoins = 0,
-                    .color = {255, 0, 0}
+                    .color = {200, 0, 0}
                 };
             case 605:
                 return {
